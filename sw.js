@@ -2,8 +2,8 @@
    La page elle-même : réseau d'abord, cache en secours -> on a toujours la dernière version,
    et ça marche quand même hors connexion.
    Les icônes et le manifeste : cache d'abord, ils ne changent presque jamais. */
-var CACHE = "kare-chantier-v1-2";
-var FICHIERS = ["./","./index.html","./manifest.webmanifest","./icon-192.png","./icon-512.png","./icon-maskable-512.png"];
+var CACHE = "kare-chantier-v1-3";
+var FICHIERS = ["./","./index.html","./manifest.webmanifest","./icon-192.png","./icon-512.png","./icon-maskable-512.png","./logo-kare.png","./lib/jspdf.umd.min.js","./lib/jspdf.plugin.autotable.min.js","./lib/fonts-kare.js"];
 
 function estLaPage(r){
   return r.mode === "navigate" || (r.destination === "document") ||

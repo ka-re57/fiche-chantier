@@ -302,7 +302,7 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
 
 <script>
 "use strict";
-var VERSION = "4.6";
+var VERSION = "4.7";
 /* Android n'applique :active que si la page ecoute le tactile quelque part.
    Sans cet ecouteur vide, le retour au doigt ne se declenche pas sur la tablette. */
 try{ document.addEventListener("touchstart", function(){}, false); }catch(e){}
@@ -3055,6 +3055,15 @@ function vueEnvoi(a){
   b.onclick=function(){ envoyer("finale"); };
   a.appendChild(b);
 
+  a.appendChild(el("h3",null,"La fiche en PDF"));
+  var bpdf=el("button","btn p large","📄 Fiche PDF complète"); bpdf.type="button";
+  bpdf.onclick=function(){ partagerPdf("interne"); };
+  a.appendChild(bpdf);
+  var bpdf2=el("button","btn large","📄 PDF pour un fournisseur — sans coordonnées ni notes"); bpdf2.type="button";
+  bpdf2.onclick=function(){ partagerPdf("fournisseur"); };
+  a.appendChild(bpdf2);
+  a.appendChild(el("p","mini","La version complète part toute seule dans le dossier Drive du client avec la fiche terminée. Ici, tu l'ouvres ou tu la partages (mail, WhatsApp) tout de suite ; la version fournisseur sert à demander une étude."));
+
   a.appendChild(el("h3",null,"Au retour au bureau"));
   var bb=el("button","btn p large","📋 Copier le brief de chiffrage"); bb.type="button";
   bb.onclick=function(){ copier(briefChiffrage(),"Brief de chiffrage"); };
@@ -4078,6 +4087,8 @@ function envoyer(statut){
   }
   fileAjouter(payload(statut));
   envoyerPhotos(statut);
+  /* v4.7 — la fiche terminee part aussi en PDF lisible dans le dossier Drive */
+  if(statut==="finale") setTimeout(function(){ deposerPdfFiche("finale"); }, 600);
   V.statut = (statut==="finale") ? "envoyee" : "brouillon";
   V.envoye = Date.now();
   sauverTout();
@@ -7253,6 +7264,441 @@ function carteCroquis(C, onSuppr){
   return w;
 }
 
+/* ============================================================
+   FICHE PDF (v4.7) — la fiche relue, presentable, cherchable.
+   Deux variantes : « interne » (tout : coordonnees, notes, postes, note de dimensionnement)
+   et « fournisseur » (le batiment, les pieces, les emetteurs, les reponses techniques,
+   les croquis — sans coordonnees du client ni notes internes). Generee sur la tablette a
+   partir du meme payload() que Make recoit, avec jsPDF + AutoTable charges a la demande
+   depuis lib/ (en cache par le service worker). Polices standard : on reste en Latin-1.
+   ============================================================ */
+var PDF_LIBS_OK=false, PDF_FONT="helvetica";
+function chargerPdfLibs(fn){
+  if(PDF_LIBS_OK){ fn(true); return; }
+  function un(src, suite){
+    var s=document.createElement("script"); s.src=src; s.async=true;
+    s.onload=function(){ suite(true); }; s.onerror=function(){ suite(false); };
+    document.head.appendChild(s);
+  }
+  un("lib/jspdf.umd.min.js", function(ok){
+    if(!ok){ fn(false); return; }
+    un("lib/jspdf.plugin.autotable.min.js", function(ok2){
+      if(!ok2){ fn(false); return; }
+      /* Liberation Sans en sous-ensemble (45 Ko) : accents, ², ³, ×, →, €. Sans elle, Helvetica et pdfTxt traduit. */
+      un("lib/fonts-kare.js", function(ok3){
+        PDF_LIBS_OK=true;
+        if(ok3 && window.KARE_FONTS && window.KARE_FONTS.regular){
+          try{
+            var A=window.jspdf.jsPDF.API;
+            A.events.push(["addFonts", function(){
+              this.addFileToVFS("LS-Regular.ttf", window.KARE_FONTS.regular); this.addFont("LS-Regular.ttf","LS","normal");
+              this.addFileToVFS("LS-Bold.ttf", window.KARE_FONTS.bold); this.addFont("LS-Bold.ttf","LS","bold");
+            }]);
+            PDF_FONT="LS";
+          }catch(e){ PDF_FONT="helvetica"; }
+        }
+        fn(true);
+      });
+    });
+  });
+}
+/* Helvetica ne connait que Latin-1 : on traduit ce qui depasse. */
+function pdfTxt(s){
+  if(s===null||s===undefined) return "";
+  s=String(s);
+  var map={"→":"->","←":"<-","↑":"^","↓":"v","⇒":"=>","✓":"oui","✔":"oui","✗":"non","✘":"non","⚠":"!","•":"•","…":"...","œ":"oe","Œ":"OE","−":"-"," ":" "," ":" "," ":" "};
+  var out="";
+  for(var i=0;i<s.length;i++){
+    var c=s.charAt(i), k=s.charCodeAt(i);
+    if(PDF_FONT==="LS" && (c==="\u2192"||c==="\u2190"||c==="\u2191"||c==="\u2193"||c==="\u21d2"||c==="\u2212"||c==="\u2264"||c==="\u2265"||c==="\u2248"||c==="\u2116"||c==="\u2122"||c==="\u2030")) out+=c;
+    else if(map[c]!==undefined) out+=map[c];
+    else if(k<0x100 || c==="€" || c==="–" || c==="—" || c==="‘" || c==="’" || c==="“" || c==="”" || c==="•" || c==="²" || c==="³") out+=c;
+    else if(k>=0xD800 && k<=0xDBFF){ i++; }   /* emoji : on saute la paire */
+    /* autres symboles : ignores */
+  }
+  return out.replace(/\s{2,}/g," ").trim();
+}
+function dateFr(iso){
+  var m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso||""));
+  return m ? m[3]+"/"+m[2]+"/"+m[1] : String(iso||"");
+}
+function imgRedim(data, maxW, fn){
+  var im=new Image();
+  im.onload=function(){
+    try{
+      var r=Math.min(1, maxW/im.width), w=Math.round(im.width*r), h=Math.round(im.height*r);
+      var cv=document.createElement("canvas"); cv.width=w; cv.height=h;
+      cv.getContext("2d").drawImage(im,0,0,w,h);
+      fn(cv.toDataURL("image/jpeg",0.78), w/h);
+    }catch(e){ fn(null); }
+  };
+  im.onerror=function(){ fn(null); };
+  im.src=data;
+}
+/* Rassemble les images (croquis rasterises, photos de la tablette) avant de construire le document. */
+function pdfImages(fn){
+  var out={croquis:[], photos:[]};
+  var taches=[];
+  tousCroquis().forEach(function(x){
+    if(!x.C.el || !x.C.el.length) return;
+    var nivs=nivUtilises(x.C); if(!nivs.length) nivs=[x.C.niv||1];
+    nivs.forEach(function(n){
+      taches.push(function(suite){
+        crRaster(x.C, 1400, n, function(data){
+          if(data) out.croquis.push({data:data, ratio:x.C.ratio||0.7, titre:(propre(x.C.nom)||"Croquis")+(nivs.length>1?" — "+NIVEAUX[n]:""), source:x.source});
+          suite();
+        });
+      });
+    });
+  });
+  V.lots.forEach(function(L){ (L.photos||[]).forEach(function(p){ if(p.data) taches.push(function(suite){ imgRedim(p.data, 1000, function(d,r){ if(d) out.photos.push({data:d, ratio:r, titre:(L.nom||defLot(L.cle).court)+" — "+(p.et||"photo")}); suite(); }); }); }); });
+  V.pieces.forEach(function(P,i){ (P.photos||[]).forEach(function(p){ if(p.data) taches.push(function(suite){ imgRedim(p.data, 1000, function(d,r){ if(d) out.photos.push({data:d, ratio:r, titre:"Pièce "+(i+1)+(P.nom?" "+P.nom:"")+" — "+(p.et||"photo")}); suite(); }); }); }); });
+  var k=0;
+  (function suivante(){ if(k>=taches.length){ fn(out); return; } taches[k++](suivante); })();
+}
+/* Le document. fn(blob, nomFichier) ; variante "interne" ou "fournisseur". */
+function ficheChantierPdf(variante, fn, statut){
+  var interne = variante!=="fournisseur";
+  chargerPdfLibs(function(ok){
+    if(!ok){ fn(null, null, "bibliothèque PDF introuvable (réseau ?)"); return; }
+    var logoImg=new Image();
+    logoImg.onload=function(){ pdfImages(function(imgs){ construire(logoImg, imgs); }); };
+    logoImg.onerror=function(){ pdfImages(function(imgs){ construire(null, imgs); }); };
+    logoImg.src="logo-kare.png";
+  });
+  function construire(logo, imgs){
+    var D=payload(statut||V.statut||"finale");
+    var jsPDF=window.jspdf.jsPDF;
+    var doc=new jsPDF({unit:"mm", format:"a4", compress:true});
+    var W=210, H=297, ML=14, MR=14, CW=W-ML-MR, TOP=26, BOT=16, y=TOP;
+    var NAVY=[13,59,102], TXT=[14,26,38], GRIS=[61,84,104], GRIS2=[107,129,153], FOND=[238,242,246], TRAIT=[201,214,226], ALT=[245,248,251], OK=[20,107,58];
+    var nomCli=pdfTxt(nomClient()||"Chantier"), ville=pdfTxt(villeClient()||"");
+    var titreDoc = interne ? "Fiche chantier" : "Fiche chantier — version fournisseur";
+    var T=function(s){ return pdfTxt(s); };
+    var F=function(v,d){ return (v===null||v===undefined||v==="") ? "" : fmt(Number(v), d===undefined?1:d); };
+    function place(h){ if(y+h>H-BOT){ doc.addPage(); y=TOP; } }
+    function fin(){ y=doc.lastAutoTable.finalY+5; }
+    function section(titre, besoin){
+      place(14+(besoin||0));
+      doc.setFillColor(NAVY[0],NAVY[1],NAVY[2]); doc.rect(ML, y, 2.2, 7, "F");
+      doc.setTextColor(NAVY[0],NAVY[1],NAVY[2]); doc.setFont(PDF_FONT,"bold"); doc.setFontSize(12.5);
+      doc.text(T(titre), ML+5, y+5.3);
+      y+=10;
+    }
+    function para(txt, taille, couleur){
+      if(!txt) return;
+      doc.setFont(PDF_FONT,"normal"); doc.setFontSize(taille||9); var c=couleur||TXT; doc.setTextColor(c[0],c[1],c[2]);
+      var lignes=doc.splitTextToSize(T(txt), CW);
+      var h=lignes.length*(taille||9)*0.42+1;
+      place(h);
+      doc.text(lignes, ML, y+3.2);
+      y+=h+2;
+    }
+    var styles={font:PDF_FONT, fontSize:8.2, cellPadding:1.6, textColor:TXT, lineColor:TRAIT, lineWidth:0.2, overflow:"linebreak", valign:"top"};
+    var tete={font:PDF_FONT, fillColor:NAVY, textColor:255, fontStyle:"bold", fontSize:8.2, lineColor:NAVY};
+    function kv(paires){
+      var rows=[], p=[];
+      paires.forEach(function(x){ if(x && x[1]!==null && x[1]!==undefined && String(x[1]).trim()!=="") p.push([T(x[0]), T(x[1])]); });
+      if(!p.length) return;
+      for(var i=0;i<p.length;i+=2) rows.push(i+1<p.length ? [p[i][0],p[i][1],p[i+1][0],p[i+1][1]] : [p[i][0],p[i][1],"",""]);
+      place(12);
+      doc.autoTable({startY:y, margin:{left:ML,right:MR,top:TOP,bottom:BOT}, body:rows, theme:"plain",
+        styles:{font:PDF_FONT, fontSize:8.4, cellPadding:1.5, textColor:TXT, overflow:"linebreak", valign:"top"},
+        columnStyles:{0:{fontStyle:"bold", textColor:GRIS, cellWidth:36, fillColor:FOND}, 1:{cellWidth:55}, 2:{fontStyle:"bold", textColor:GRIS, cellWidth:36, fillColor:FOND}, 3:{cellWidth:55}},
+        didDrawCell:function(d){ if(d.row.index===rows.length-1) return; doc.setDrawColor(226,234,242); doc.setLineWidth(0.2); doc.line(d.cell.x, d.cell.y+d.cell.height, d.cell.x+d.cell.width, d.cell.y+d.cell.height); }});
+      fin();
+    }
+    function tableau(tete_, corps, largeurs, opts){
+      if(!corps.length) return;
+      var cs={}; (largeurs||[]).forEach(function(w,i){ if(w) cs[i]={cellWidth:w}; });
+      if(opts && opts.aligneDroite) opts.aligneDroite.forEach(function(i){ cs[i]=cs[i]||{}; cs[i].halign="right"; });
+      place(16);
+      doc.autoTable({startY:y, margin:{left:ML,right:MR,top:TOP,bottom:BOT}, head:[tete_.map(T)], body:corps.map(function(r){ return r.map(function(c){ return T(c); }); }),
+        theme:"grid", styles:styles, headStyles:tete, alternateRowStyles:{fillColor:ALT}, columnStyles:cs,
+        didParseCell:function(d){
+          if(opts && opts.gris && d.section==="body" && opts.gris.indexOf(d.row.index)>=0){ d.cell.styles.textColor=GRIS2; }
+          if(opts && opts.total && d.section==="body" && d.row.index===corps.length-1){ d.cell.styles.fontStyle="bold"; d.cell.styles.fillColor=FOND; }
+        }});
+      fin();
+    }
+    function image(img, titre, maxH){
+      var w=CW, h=w*img.ratio;
+      if(h>maxH){ h=maxH; w=h/img.ratio; }
+      place(h+8);
+      if(titre){ doc.setFont(PDF_FONT,"bold"); doc.setFontSize(9); doc.setTextColor(GRIS[0],GRIS[1],GRIS[2]); doc.text(T(titre), ML, y+3); y+=5; }
+      try{ doc.addImage(img.data, "JPEG", ML+(CW-w)/2, y, w, h); }catch(e){}
+      doc.setDrawColor(TRAIT[0],TRAIT[1],TRAIT[2]); doc.setLineWidth(0.2); doc.rect(ML+(CW-w)/2, y, w, h);
+      y+=h+5;
+    }
+
+    /* ---- Titre ---- */
+    doc.setTextColor(NAVY[0],NAVY[1],NAVY[2]); doc.setFont(PDF_FONT,"bold"); doc.setFontSize(20);
+    doc.text(T(titreDoc), ML, y+4);
+    doc.setFont(PDF_FONT,"normal"); doc.setFontSize(10.5); doc.setTextColor(GRIS[0],GRIS[1],GRIS[2]);
+    var sous=[nomCli, ville].filter(Boolean).join(" — ");
+    if(V.opp_titre && pdfTxt(V.opp_titre).indexOf(nomCli)!==0) sous+= (sous?"  ·  ":"")+T(V.opp_titre);
+    doc.text(doc.splitTextToSize(sous, CW), ML, y+11);
+    y+=18;
+    var chips=["Relevé du "+dateFr(V.date)+(V.h_arrivee?" à "+V.h_arrivee:""), (cfg.technicien||"Rémi KATA")];
+    chips.push(V.lots.length ? V.lots.map(function(L){ return T(L.nom||defLot(L.cle).label); }).join(" + ") : "Fiche libre");
+    if(interne && V.aides && V.aides.souhaite) chips.push("Aides demandées");
+    if(!interne) chips.push("Sans coordonnées du client");
+    doc.setFontSize(8.2); var cx=ML;
+    chips.forEach(function(c){
+      var w=doc.getTextWidth(T(c))+6;
+      if(cx+w>W-MR){ cx=ML; y+=7; }
+      doc.setFillColor(FOND[0],FOND[1],FOND[2]); doc.setDrawColor(TRAIT[0],TRAIT[1],TRAIT[2]); doc.setLineWidth(0.2);
+      doc.roundedRect(cx, y, w, 5.6, 1.4, 1.4, "FD");
+      doc.setTextColor(NAVY[0],NAVY[1],NAVY[2]); doc.setFont(PDF_FONT,"bold"); doc.text(T(c), cx+3, y+3.9);
+      cx+=w+2.5;
+    });
+    y+=11;
+
+    /* ---- En bref ---- */
+    var M=D.maison||{}, C=D.client||{}, K=D.calculs||{};
+    var vols = (V.pieces||[]).filter(function(P){ return !P.annexe && surfacePiece(P)!==null; }).length;
+    section("En bref");
+    var bref=[
+      ["Objet", C.objet],
+      ["Surface habitable", M.surface_habitable_m2!==null&&M.surface_habitable_m2!==undefined ? F(M.surface_habitable_m2,1)+" m²"+(M.surface_habitable_origine&&/somme/.test(M.surface_habitable_origine)?" (somme des pièces)":"") : ""],
+      ["Année", C.annee_construction || C.annee_periode || ""],
+      ["Niveaux", [M.niveaux].concat(M.niveaux_complementaires||[]).filter(Boolean).join(", ")],
+      ["Chauffage actuel", [M.energie_actuelle, M.puissance_chaudiere_deposee_W?M.puissance_chaudiere_deposee_W+" kW":"", M.consommation_annuelle_kWh?M.consommation_annuelle_kWh+" kWh/an":""].filter(Boolean).join(" · ")],
+      ["Abonnement élec.", M.abonnement_electrique],
+      ["Volume chauffé", K.volume_total_m3 ? F(K.volume_total_m3,1)+" m³" : ""],
+      ["Pré-dimensionnement", K.deperditions_W ? "déperditions "+F(K.deperditions_W,0)+" W · chaud "+F(K.chaud_W,0)+" W"+(aLotClim()?" · froid "+F(K.froid_W,0)+" W":"")+" — à confirmer (Select Clim / Projipack)" : ""],
+      ["Coefficient G", M.coefficient_G ? F(M.coefficient_G,2)+" W/m³.K"+(M.coefficient_G_origine?" ("+M.coefficient_G_origine+")":"") : ""],
+      ["Température de base", M.temperature_base_C!==null&&M.temperature_base_C!==undefined ? M.temperature_base_C+" °C"+(M.altitude_m?" · "+M.altitude_m+" m":"") : ""]
+    ];
+    kv(bref);
+
+    /* ---- Client ---- */
+    section(interne ? "Client et chantier" : "Chantier");
+    var cli = interne ? [
+      ["Client", C.nom], ["Téléphone", C.telephone], ["E-mail", C.email],
+      ["Adresse des travaux", [C.adresse, C.commune].filter(Boolean).join(", ")],
+      ["Logement", [C.type_logement, C.statut].filter(Boolean).join(" · ")],
+      ["Opportunité Axonaut", D.opportunite && D.opportunite.titre ? D.opportunite.titre+(D.opportunite.etape?" ("+D.opportunite.etape+")":"") : ""],
+      ["Aides de l'État", D.aides ? (D.aides.souhaitees ? "demandées"+(D.aides.personnes_foyer?" · "+D.aides.personnes_foyer+" pers. au foyer":"") : "non demandées") : ""],
+      ["Distance", M.km_depuis_raville ? M.km_depuis_raville+" km depuis Raville" : ""]
+    ] : [
+      ["Chantier", nomCli], ["Commune", C.commune], ["Logement", [C.type_logement].filter(Boolean).join(" · ")]
+    ];
+    kv(cli);
+
+    /* ---- La maison ---- */
+    section("La maison");
+    var iso=[M.isolation_murs?"murs : "+M.isolation_murs:"", M.isolation_toiture?"toiture : "+M.isolation_toiture:"", M.isolation_fenetres?"fenêtres : "+M.isolation_fenetres:""].filter(Boolean).join(" · ");
+    var ep=[M.isolation_murs_cm?"murs "+M.isolation_murs_cm:"", M.isolation_combles_cm?"combles "+M.isolation_combles_cm:"", M.plancher_bas?"plancher bas "+M.plancher_bas:"", M.vitrage?"vitrage "+M.vitrage:""].filter(Boolean).join(" · ");
+    kv([
+      ["Forme", M.forme], ["Mitoyenneté", M.mitoyennete],
+      ["Type d'isolation", M.type_isolation], ["Rénovations", iso],
+      ["Épaisseurs", ep], ["Température de confort", M.temperature_confort_C ? M.temperature_confort_C+" °C" : ""],
+      ["Régime visé", M.regime_vise], ["Échéance", M.echeance_projet],
+      ["Accès", M.acces], ["Cloisons", M.cloisons],
+      ["Compteur d'eau", M.compteur_eau], ["Pression", M.pression_bar ? M.pression_bar+" bar" : ""],
+      ["Tableau électrique", M.tableau_electrique], ["Amiante", M.amiante],
+      ["Facture annuelle", M.facture_annuelle_EUR ? M.facture_annuelle_EUR+" €" : ""]
+    ]);
+
+    /* ---- Pièces ---- */
+    var pieces=D.pieces||[];
+    if(pieces.length){
+      section("Pièces ("+pieces.length+")");
+      var gris=[], rows=[], sS=0, sV=0;
+      pieces.forEach(function(P,i){
+        var dims=(P.longueur_m!==null&&P.largeur_m!==null) ? F(P.longueur_m,2)+" × "+F(P.largeur_m,2) : (P.longueur_m!==null?F(P.longueur_m,2):"");
+        var ext=[], ouv=[];
+        (P.murs||[]).forEach(function(Mu){
+          if(Mu.type==="Extérieur") ext.push((Mu.orientation?Mu.orientation:"")+(Mu.nombre>1?" ×"+Mu.nombre:""));
+          (Mu.ouvrants||[]).forEach(function(O){ if(O.largeur_m!==null&&O.hauteur_m!==null) ouv.push(F(O.largeur_m,2)+"×"+F(O.hauteur_m,2)+(Mu.orientation?" "+Mu.orientation.charAt(0):"")); });
+        });
+        var extS = ext.length ? ext.length+" ext."+(ext.filter(Boolean).length?" ("+ext.filter(Boolean).join(", ").replace(/\s+,/g,",")+")":"") : "";
+        var em=(P.emetteurs||[]).map(function(R){
+          var d=[R.type||"", R.type_panneau?"type "+R.type_panneau:"", (R.longueur_cm!==null&&R.hauteur_cm!==null)?F(R.longueur_cm,0)+"×"+F(R.hauteur_cm,0)+(R.epaisseur_cm?"×"+F(R.epaisseur_cm,0):"")+" cm":"", R.nombre>1?"×"+R.nombre:""].filter(Boolean).join(" ");
+          return d;
+        }).join(" ; ");
+        if(!em && P.sans_emetteur) em="aucun (pièce froide)";
+        var cl = P.clim ? [P.clim.traitee==="Oui"?"UI":"", P.clim.mode||"", P.clim.emplacement||"", P.clim.liaison_ml?P.clim.liaison_ml+" ml":""].filter(Boolean).join(" ") : "";
+        if(P.annexe_non_chauffee) gris.push(rows.length);
+        else { if(P.surface_m2) sS+=P.surface_m2; if(P.volume_m3) sV+=P.volume_m3; }
+        rows.push([String(P.numero||i+1), (P.nom||"Pièce "+(i+1))+(P.annexe_non_chauffee?" (annexe)":""), P.niveau||"", dims, P.surface_m2!==null?F(P.surface_m2,2):"", P.hsp_m!==null?F(P.hsp_m,2)+(P.hsp_relevee===false?" ?":""):"", P.volume_m3?F(P.volume_m3,1):"", extS, ouv.length?ouv.join(", "):(P.sans_ouvrant?"aucun":""), aLotClim()&&!aLotHydraulique()?cl:em]);
+      });
+      rows.push(["", "Total pièces chauffées", "", "", F(sS,2), "", F(sV,1), "", "", ""]);
+      tableau(["#","Pièce","Niveau","L × l (m)","m²","HSP (m)","m³","Murs ext.","Ouvrants l×h (m)", aLotClim()&&!aLotHydraulique()?"Unité intérieure":"Émetteurs"], rows,
+        [7, 30, 15, 22, 12, 13, 12, 20, 28, 0], {gris:gris, total:true, aligneDroite:[4,5,6]});
+      para("HSP suivie d'un « ? » : hauteur non confirmée sur place. Murs extérieurs : nombre, orientation quand elle est relevée.", 7.5, GRIS2);
+    }
+
+    /* ---- Émetteurs ---- */
+    var rads=[];
+    pieces.forEach(function(P){ (P.emetteurs||[]).forEach(function(R){ rads.push([P.nom||"", R.type||"", R.type_panneau||"", (R.longueur_cm!==null&&R.hauteur_cm!==null)?F(R.longueur_cm,0)+" × "+F(R.hauteur_cm,0)+(R.epaisseur_cm?" × "+F(R.epaisseur_cm,0):""):"", String(R.nombre||1), R.raccordement||"", R.sort||"", R.contenance_L?F(R.contenance_L,1):""]); }); });
+    if(rads.length && aLotHydraulique()){
+      section("Émetteurs ("+rads.length+")");
+      tableau(["Pièce","Type","Panneau","Dimensions (cm)","Nb","Raccordement","Sort","Contenance (L)"], rads, [32,30,17,30,8,24,20,0], {aligneDroite:[4,7]});
+      var ve=K.vase_expansion||{};
+      kv([["Volume d'eau du circuit", K.volume_eau_circuit_L ? F(K.volume_eau_circuit_L,0)+" L (estimé)" : ""],
+          ["Inhibiteur", K.bidons_inhibiteur ? K.bidons_inhibiteur+" bidon"+(K.bidons_inhibiteur>1?"s":"") : ""],
+          ["Vase d'expansion", ve.besoin_L ? "besoin "+ve.besoin_L+" L · intégré "+ve.vase_integre_L+" L · complément "+ve.complement_L+" L → prévoir "+ve.taille_a_prevoir_L+" L" : ""],
+          ["Gonflage", ve.pression_gonflage_bar ? ve.pression_gonflage_bar+" bar · pression finale "+ve.pression_finale_bar+" bar" : ""]]);
+    }
+
+    /* ---- Clim ---- */
+    if(K.clim){
+      section("Climatisation — bilan par pièce");
+      var cr=[];
+      (K.clim.pieces_traitees||[]).forEach(function(x){ cr.push([x.nom||"", "oui", x.chaud_W!==null?F(x.chaud_W,0):"", x.froid_W!==null?F(x.froid_W,0):""]); });
+      (K.clim.pieces_sans_ui||[]).forEach(function(x){ cr.push([x.nom||"", "non", x.chaud_W!==null?F(x.chaud_W,0):"", ""]); });
+      tableau(["Pièce","Unité intérieure","Chaud (W)","Froid (W)"], cr, [70,34,38,0], {aligneDroite:[2,3]});
+      kv([["Chauffage principal", K.clim.chauffage_principal ? "oui — la clim remplace le chauffage" : "non"],
+          ["Unités intérieures", K.unites_interieures], ["Liaisons", K.liaisons_totales_ml ? F(K.liaisons_totales_ml,1)+" ml" : ""],
+          ["Pièces traitées", K.clim.chaud_pieces_traitees_W ? "chaud "+F(K.clim.chaud_pieces_traitees_W,0)+" W · froid "+F(K.clim.froid_pieces_traitees_W,0)+" W" : ""],
+          ["Sans UI", K.clim.chaud_pieces_sans_ui_W ? F(K.clim.chaud_pieces_sans_ui_W,0)+" W à chauffer autrement" : ""]]);
+    }
+
+    /* ---- Lots : les reponses ---- */
+    (D.lots||[]).forEach(function(L){
+      var rows=[];
+      Object.keys(L.reponses||{}).forEach(function(q){
+        var r=L.reponses[q];
+        var val=r.valeur||"";
+        var etat = r.etat==="évoqué — voir Plaud" ? (interne?"dit sur place (enregistrement)":"vu sur place") : r.etat==="À CONFIRMER" ? "à confirmer" : r.etat==="sans objet" ? "sans objet" : "";
+        if(!interne && !val && !etat) return;
+        if(!interne && r.etat==="évoqué — voir Plaud" && !val) return;
+        rows.push([q, val || (etat||"—"), val ? etat : ""]);
+      });
+      if(L.versions_a_chiffrer && L.versions_a_chiffrer.length) rows.unshift(["Versions à chiffrer", L.versions_a_chiffrer.join(" / "), ""]);
+      if(!rows.length) return;
+      section(L.lot);
+      if(interne) tableau(["Question","Réponse","État"], rows, [70,80,0]);
+      else tableau(["Question","Réponse"], rows.map(function(r){ return [r[0], r[1]]; }), [80,0]);
+    });
+
+    /* ---- Métré ---- */
+    if((D.metre||[]).length){
+      section("Métré relevé au croquis");
+      tableau(["Réseau","Total (ml)","Au sol","Vertical","Détail"], D.metre.map(function(x){ return [x.nature, F(x.total_ml,1), F(x.au_sol_ml,1), F(x.vertical_ml,1), (x.detail||[]).join(" · ")]; }), [34,18,18,18,0], {aligneDroite:[1,2,3]});
+      para("Longueurs relevées au croquis, à majorer des chutes et des raccordements.", 7.5, GRIS2);
+    }
+
+    /* ---- Croquis ---- */
+    if(imgs.croquis.length){
+      var h0=Math.min(CW*(imgs.croquis[0].ratio||0.7), 120)+8;
+      section("Croquis ("+imgs.croquis.length+")", h0);
+      imgs.croquis.forEach(function(im){ image(im, im.titre+(im.source && im.source!==im.titre ? " — "+im.source : ""), 120); });
+      (D.croquis||[]).forEach(function(c){ if(c.resume) para(c.resume, 7.8, GRIS); });
+    }
+
+    /* ---- Notes internes ---- */
+    if(interne){
+      var N=D.notes||{};
+      if(N.ce_que_je_retiens || N.reserves || (D.points_a_confirmer||[]).length || (D.documents_a_demander||[]).length || (D.pieces_sans_emetteur||[]).length){
+        section("Notes");
+        if(N.ce_que_je_retiens){ para("Ce que je retiens", 9.5, NAVY); para(N.ce_que_je_retiens, 9); }
+        if(N.reserves){ para("Réserves", 9.5, NAVY); para(N.reserves, 9); }
+        if((D.points_a_confirmer||[]).length){ para("À confirmer", 9.5, NAVY); para(D.points_a_confirmer.map(function(x){ return "• "+(typeof x==="string"?x:(x.lot?x.lot+" : ":"")+(x.question||x.texte||JSON.stringify(x))); }).join("\n"), 9); }
+        if((D.documents_a_demander||[]).length){ para("À récupérer auprès du client", 9.5, NAVY); para(D.documents_a_demander.map(function(x){ return "• "+x; }).join("\n"), 9); }
+        if((D.pieces_sans_emetteur||[]).length){ para("Pièces sans émetteur", 9.5, NAVY); para(D.pieces_sans_emetteur.join(", "), 9); }
+      }
+      if((D.postes_obligatoires||[]).length){
+        section("Postes à ne pas oublier au devis");
+        para(D.postes_obligatoires.map(function(x){ return "• "+x; }).join("\n"), 8.6);
+      }
+      var ND=D.note_de_dimensionnement;
+      if(ND){
+        section("Note de dimensionnement (dossier d'aide)");
+        var pac=ND.pac||{}, be=ND.beneficiaire||{};
+        kv([["Bénéficiaire", [be.civilite, be.nom].filter(Boolean).join(" ")+(be.parcelle?" · parcelle "+be.parcelle:"")],
+            ["État du logement", ND.etat_logement ? ND.etat_logement+(ND.coefficient_G?" — G "+F(ND.coefficient_G,2):"") : "à déterminer au bureau"],
+            ["Critères", (ND.criteres_retenus||[]).join(" · ")], ["Manque", (ND.criteres_manquants||[]).join(", ")],
+            ["Surface × hauteur", ND.surface_chauffee_m2 ? F(ND.surface_chauffee_m2,1)+" m² × "+F(ND.hauteur_sous_plafond_m,2)+" m = "+F(ND.volume_m3,1)+" m³" : ""],
+            ["Besoin à 19 °C", ND.besoin_kW ? F(ND.besoin_kW,2)+" kW (60–130 % : "+F(ND.puissance_min_60pc_kW,2)+" à "+F(ND.puissance_max_130pc_kW,2)+" kW)" : ""],
+            ["Machine", pac.reference || "à choisir au bureau"], ["Puissance PAC", pac.puissance_kW ? pac.puissance_kW+" kW ("+pac.puissance_donnee_a+")"+(pac.temperature_arret_C!==null&&pac.temperature_arret_C!==undefined?" · arrêt "+pac.temperature_arret_C+" °C":"") : ""],
+            ["Vérification", ND.verdict]]);
+      }
+    }
+
+    /* ---- Photos ---- */
+    if(imgs.photos.length){
+      section("Photos prises avec la tablette ("+imgs.photos.length+")", 60);
+      var colW=(CW-6)/2, i=0;
+      while(i<imgs.photos.length){
+        var a=imgs.photos[i], b=imgs.photos[i+1];
+        var ha=colW/(a.ratio||1.33), hb=b?colW/(b.ratio||1.33):0, h=Math.min(Math.max(ha,hb), 95);
+        place(h+9);
+        [a,b].forEach(function(im,k){
+          if(!im) return;
+          var w=colW, hh=w/(im.ratio||1.33); if(hh>h){ hh=h; w=hh*(im.ratio||1.33); }
+          var x=ML+k*(colW+6)+(colW-w)/2;
+          try{ doc.addImage(im.data,"JPEG",x,y,w,hh); }catch(e){}
+          doc.setFont(PDF_FONT,"normal"); doc.setFontSize(7.5); doc.setTextColor(GRIS[0],GRIS[1],GRIS[2]);
+          doc.text(doc.splitTextToSize(T(im.titre), colW), ML+k*(colW+6), y+h+3.5);
+        });
+        y+=h+9; i+=2;
+      }
+    }
+    var tel=[];
+    V.lots.forEach(function(L){ (L.photosTel||[]).forEach(function(e){ tel.push((L.nom||defLot(L.cle).court)+" : "+e); }); });
+    V.pieces.forEach(function(P,i){ if(P.photosTel) tel.push("Pièce "+(i+1)+(P.nom?" "+P.nom:"")); });
+    if(tel.length){ section("Photos prises au téléphone"); para(tel.join(" · ")+" — dans le dossier Drive du client.", 8.6); }
+
+    /* ---- En-tete et pied sur chaque page ---- */
+    var n=doc.getNumberOfPages();
+    for(var pg=1; pg<=n; pg++){
+      doc.setPage(pg);
+      if(logo){ try{ var lh=9, lw=lh*(logo.width/logo.height); doc.addImage(logo, "PNG", ML, 7, lw, lh); }catch(e){} }
+      doc.setFont(PDF_FONT,"bold"); doc.setFontSize(9); doc.setTextColor(NAVY[0],NAVY[1],NAVY[2]);
+      doc.text(T(titreDoc).toUpperCase(), W-MR, 10, {align:"right"});
+      doc.setFont(PDF_FONT,"normal"); doc.setFontSize(8); doc.setTextColor(GRIS[0],GRIS[1],GRIS[2]);
+      doc.text(T([nomCli, ville].filter(Boolean).join(" — ")), W-MR, 14.5, {align:"right"});
+      doc.setDrawColor(NAVY[0],NAVY[1],NAVY[2]); doc.setLineWidth(0.5); doc.line(ML, 19, W-MR, 19);
+      doc.setDrawColor(TRAIT[0],TRAIT[1],TRAIT[2]); doc.setLineWidth(0.2); doc.line(ML, H-11, W-MR, H-11);
+      doc.setFontSize(7.2); doc.setTextColor(GRIS2[0],GRIS2[1],GRIS2[2]);
+      doc.text("KA-RÉ · Rémi KATA · 13 rue de la Lâche, 57530 Raville · 06 80 80 50 01 · contact@ka-re.fr", ML, H-7.6);
+      doc.text("SIREN 983 668 567 · RGE QualiPAC · relevé du "+dateFr(V.date)+" · fiche "+V.id+" · appli v"+VERSION, ML, H-4.2);
+      doc.setFont(PDF_FONT,"bold"); doc.text("page "+pg+"/"+n, W-MR, H-7.6, {align:"right"}); doc.setFont(PDF_FONT,"normal");
+    }
+    var nom="fiche_"+V.date+"_"+pdfTxt(nomClient()||"chantier").replace(/[\\\/:*?"<>|]+/g,"-")+(interne?"":" - fournisseur")+".pdf";
+    try{ fn(doc.output("blob"), nom, null, doc); }catch(e){ fn(null, nom, e.message); }
+  }
+}
+/* Partage (Android : feuille de partage) ou telechargement. */
+function partagerPdf(variante){
+  toast("Préparation du PDF…","ok");
+  ficheChantierPdf(variante, function(blob, nom, err){
+    if(!blob){ toast("PDF impossible : "+(err||"?"),"mal"); return; }
+    var f=null;
+    try{ f=new File([blob], nom, {type:"application/pdf"}); }catch(e){}
+    if(f && navigator.share && navigator.canShare && navigator.canShare({files:[f]})){
+      navigator.share({files:[f], title:nom}).then(function(){ toast("PDF partagé","ok"); }, function(){ ouvrirBlob(blob, nom); });
+    } else ouvrirBlob(blob, nom);
+  });
+}
+function ouvrirBlob(blob, nom){
+  var u=URL.createObjectURL(blob), a=document.createElement("a");
+  a.href=u; a.download=nom; a.target="_blank";
+  document.body.appendChild(a); a.click();
+  setTimeout(function(){ URL.revokeObjectURL(u); a.remove(); }, 4000);
+  toast("PDF enregistré : "+nom,"ok");
+}
+/* A l'envoi d'une fiche finale : la version interne part dans le dossier Drive, par la route des photos. */
+function deposerPdfFiche(statut){
+  var url=cfg.webhookPhoto||cfg.webhook; if(!url) return;
+  ficheChantierPdf("interne", function(blob, nom, err){
+    if(!blob){ noterIncident("PDF de la fiche non généré : "+(err||"?")); return; }
+    var rd=new FileReader();
+    rd.onload=function(){
+      var b64=String(rd.result).split(",")[1];
+      var ph={secret:cfg.secret||"", type:"photo", statut:statut||"finale", fiche_id:V.id, client:nomClient(), commune:villeClient()||null,
+        opportunite_id:V.opp_id, date:V.date, source:"Fiche PDF", etiquette:"fiche", question:null, nom_fichier:nom, image_base64:b64};
+      if(!fileAjouter(ph, url!==cfg.webhook ? url : null)){
+        postMake(url,ph).catch(function(){ noterIncident("PDF de la fiche non déposé (mémoire pleine et réseau absent)"); });
+      } else viderFile(false);
+    };
+    rd.readAsDataURL(blob);
+  }, statut);
+}
+
 window.KARE = {
   version:VERSION,
   get visite(){ return V; }, set visite(x){ V=x; sauverTout(); rendre(); },
@@ -7280,7 +7726,8 @@ window.KARE = {
   surfacePieces:surfacePieces, surfaceHabitable:surfaceHabitable, mursIncoherents:mursIncoherents,
   piecesSansEmetteur:piecesSansEmetteur, anneeTexte:anneeTexte, origineG:origineG,
   etatPourMake:etatPourMake, sauvegarderPourBureau:sauvegarderPourBureau,
-  listerReprises:listerReprises, reprendreDepuisMake:reprendreDepuisMake, supprimerSauvegardeMake:supprimerSauvegardeMake
+  listerReprises:listerReprises, reprendreDepuisMake:reprendreDepuisMake, supprimerSauvegardeMake:supprimerSauvegardeMake,
+  pdf:ficheChantierPdf, partagerPdf:partagerPdf, pdfTxt:pdfTxt
 };
 
 rendre();

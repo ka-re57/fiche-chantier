@@ -417,6 +417,33 @@ avec `rep()`, le payload et le résumé), la préférence du client et « ce qui
   alors que la visite était le 06/10, et le fichier Drive avec.
 - Test : `t46.mjs` (18 cas) + `t45.mjs` rejoué.
 
+## v4.7 — la fiche en PDF (10/11/2026)
+
+- Demande de Rémi : « une fiche sympa à voir » une fois la fiche finie sur la tablette — couleurs,
+  tableaux, logo — pour la relire, la présenter à un fournisseur quand il demande une étude, peut-être à
+  un client, et surtout retrouver une info vite.
+- Deux variantes générées sur la tablette depuis le même `payload()` que Make reçoit : **interne**
+  (tout : coordonnées, notes, postes à ne pas oublier, note de dimensionnement) et **fournisseur**
+  (bâtiment, pièces, émetteurs, réponses techniques à deux colonnes, croquis — sans coordonnées du
+  client, sans notes internes, sans états « dit sur place »). `ficheChantierPdf(variante, fn)`,
+  `partagerPdf()` (feuille de partage Android, sinon téléchargement), `deposerPdfFiche()`.
+- La version interne part toute seule à l'envoi d'une fiche finale, par la route des photos du
+  scénario de réception (`type:"photo"`, `nom_fichier` `fiche_<date>_<NOM>.pdf`, `source:"Fiche PDF"`),
+  donc dans le dossier Drive du client à côté du .json et du .txt. Deux boutons dans « Vérifier et
+  envoyer » pour l'ouvrir ou la partager tout de suite, et pour la version fournisseur.
+- Bibliothèques vendues dans `lib/` et mises en cache par le service worker (CACHE v1-3) : jsPDF 2.5.1,
+  AutoTable 3.8.2, et `fonts-kare.js` = Liberation Sans régulier + gras en sous-ensemble (45 Ko,
+  SIL OFL) — Helvetica ne savait pas écrire ², ³ ni →. Sans la police, repli Helvetica et `pdfTxt()`
+  traduit les symboles. Logo : `logo-kare.png` (le vrai, noir sur transparent, depuis Drive).
+- Mise en page : A4, marges 14 mm, en-tête logo + titre + client sur chaque page, pied de page KA-RÉ
+  sur deux lignes avec la date du relevé, l'id de la fiche et la version. Sections à barre bleu marine,
+  grilles clé/valeur à quatre colonnes, tableaux à en-tête marine et lignes alternées. Croquis
+  rasterisés par `crRaster` (1400 px), photos de la tablette redimensionnées à 1000 px, deux par rangée.
+  Une section ne commence jamais orpheline en bas de page (`section(titre, besoin)`).
+- Test : `t47.mjs` sert le dépôt en HTTP (fetch du logo et des libs), importe un état Make, génère les
+  deux variantes et les écrit ; les pages se relisent avec `pdftoppm`. Rendu vérifié sur STEPHAN (PAC,
+  4 pages, 52 Ko) et HUGY (clim + croquis, 3 pages, 126 Ko).
+
 ## Le croquis, ce qui a été appris à l'usage
 
 Deux formats de page figés ne tombent jamais juste : le plan finit dans un coin avec du blanc
