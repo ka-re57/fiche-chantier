@@ -302,7 +302,7 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
 
 <script>
 "use strict";
-var VERSION = "4.7";
+var VERSION = "4.8";
 /* Android n'applique :active que si la page ecoute le tactile quelque part.
    Sans cet ecouteur vide, le retour au doigt ne se declenche pas sur la tablette. */
 try{ document.addEventListener("touchstart", function(){}, false); }catch(e){}
@@ -1267,6 +1267,8 @@ function ouvrirFiche(id){
   if(!V.notes) V.notes={retiens:"",reserves:""};
   if(!V.maison) V.maison=ficheVierge().maison;
   if(!V.plans) V.plans=[];
+  var nmig=migrerElements(V);
+  if(nmig){ sauverTout(); setTimeout(function(){ toast(nmig+" radiateur"+(nmig>1?"s":"")+" fonte/alu : le nombre saisi est passé en éléments","ok"); }, 400); }
   ecrire(CLE_COUR, V.id);
   aller("client");
 }
@@ -1335,7 +1337,7 @@ function normaliserSaisies(){
     });
     (P.rads||[]).forEach(function(R){
       var cr=eclaterCotes(R.lg);
-      if(cr){ R.lg=cr[0]; R.h=cr[1]; if(cr.length>2) R.nb=cr[2]; faits.push("Radiateur "+cr.join(" × ")+" cm"); }
+      if(cr){ R.lg=cr[0]; R.h=cr[1]; if(cr.length>2){ if(radAvecElements(R)) R.el=cr[2]; else R.nb=cr[2]; } faits.push("Radiateur "+cr.join(" × ")+(cr.length>2&&radAvecElements(R)?" él.":"")+" cm"); }
       cm(R,"lg"); cm(R,"h");
       var e=nb(R.ep);
       if(e!==null && e>0 && e<1){ R.ep=virgule(Math.round(e*100)); faits.push(virgule(e)+" m → "+R.ep+" cm"); }
@@ -2118,6 +2120,20 @@ function piecesSansEmetteur(){
   return out;
 }
 function radAvecEpaisseur(R){ var t=sansAccent(R.type||""); return t==="Alu" || t==="Fonte"; }
+/* v4.8 — fonte et alu se comptent en ELEMENTS (SENHADJI, 07/12/2026) : Remi tapait le nombre
+   d'elements dans « Nombre », qui voulait dire « radiateurs identiques » -> 16 radiateurs de 1 m
+   dans une cuisine et 3 644 L d'eau. Un champ « Éléments » a part ; « Nombre » devient
+   « Radiateurs identiques ». Les fiches deja saisies sont reprises : fonte ou alu avec 5 et plus
+   en « Nombre » et rien en elements -> c'etait des elements. */
+function radAvecElements(R){ return radAvecEpaisseur(R); }
+function migrerElements(F){
+  var n=0;
+  ((F&&F.pieces)||[]).forEach(function(P){ (P.rads||[]).forEach(function(R){
+    if(radAvecElements(R) && (R.el===undefined || R.el===null || R.el==="") && (nb(R.nb)||1)>=5){
+      R.el=String(R.nb); R.nb="1"; n++; }
+  }); });
+  return n;
+}
 function emetteursIncomplets(P){
   var k=0;
   (P.rads||[]).forEach(function(R){
@@ -2399,7 +2415,7 @@ function cartePiece(a,P,idx){
        « 80 x 60 x 2 » le nombre en plus. Une cote sous 10 est en metres : on la passe en cm. */
     var iRl=champ(rr,"Longueur (cm)", R.lg, function(v){ R.lg=v; majCalculs(); }, "number", "80 ou 80 x 60", true);
     var iRh=champ(rr,"Hauteur (cm)", R.h, function(v){ R.h=v; majCalculs(); }, "number");
-    var iRn=champ(rr,"Nombre", R.nb, function(v){ R.nb=v; majCalculs(); }, "number");
+    var iRn=champ(rr,"Radiateurs identiques", R.nb, function(v){ R.nb=v; majCalculs(); }, "number", "1");
     /* v4.4 — Projipack demande l'epaisseur des alu (et la profondeur des fontes) : sans elle,
        pas de temperature de depart calculee. Champ en cm, compte comme dimension manquante. */
     var iRe=null;
@@ -2412,14 +2428,17 @@ function cartePiece(a,P,idx){
         else if(v!==null && v>=40){ R.ep=virgule(Math.round(v/10)); sauverTout(); rendre(); toast(virgule(v)+" mm → "+R.ep+" cm","ok"); }
       });
     }
+    var iRel=null;
+    if(radAvecElements(R)) iRel=champ(rr,"Éléments", R.el, function(v){ R.el=v; majCalculs(); }, "number", "nb de sections");
     iRl.addEventListener("change", function(){
       if(RENDU_EN_COURS || !document.body.contains(this)) return;
       var c=eclaterCotes(this.value);
-      if(c){ R.lg=c[0]; R.h=c[1]; if(c.length>2) R.nb=c[2]; sauverTout(); rendre(); toast("Radiateur "+c[0]+" × "+c[1]+" cm"+(c.length>2?" × "+c[2]:""),"ok"); return; }
+      if(c){ R.lg=c[0]; R.h=c[1]; if(c.length>2){ if(radAvecElements(R)) R.el=c[2]; else R.nb=c[2]; } sauverTout(); rendre(); toast("Radiateur "+c[0]+" × "+c[1]+" cm"+(c.length>2?(radAvecElements(R)?" — "+c[2]+" éléments":" × "+c[2]):""),"ok"); return; }
       radEnCm(R,"lg");
     });
     iRh.addEventListener("change", function(){ if(RENDU_EN_COURS || !document.body.contains(this)) return; radEnCm(R,"h"); });
-    chainer(iRe ? [iRl,iRh,iRe,iRn] : [iRl,iRh,iRn]);
+    chainer([iRl,iRh,iRe,iRel,iRn].filter(Boolean));
+    if(radAvecElements(R)) rw.appendChild(el("p","mini","Éléments : le nombre de sections du radiateur. Radiateurs identiques : combien de radiateurs pareils dans la pièce, 1 en général."));
     puces(rw,"Raccordement",["Bitube","Monotube","Pieuvre","Inconnu"],R.racc,
           function(v){ R.racc=v; sauver(); rendre(); });
     puces(rw,"Sort de la pièce",["Conservé","Déposé","Remplacé","À trancher"],R.sort,
@@ -2444,7 +2463,7 @@ function cartePiece(a,P,idx){
       V.pieces.forEach(function(Q){
         if(Q.pid===P.pid) return;
         Q.rads = P.rads.map(function(R){
-          return {type:R.type, lg:R.lg, h:R.h, ep:R.ep, nb:R.nb, racc:R.racc, sort:R.sort};
+          return {type:R.type, lg:R.lg, h:R.h, ep:R.ep, el:R.el, nb:R.nb, racc:R.racc, sort:R.sort};
         });
         n++;
       });
@@ -3498,7 +3517,7 @@ function payload(statut){
           surface_pleine_m2: brut!==null?Math.round(Math.max(0,brut-vit)*100)/100:null};
       }),
       emetteurs: P.rads.map(function(R){
-        return {type:R.type, longueur_cm:nb(R.lg), hauteur_cm:nb(R.h), epaisseur_cm:radAvecEpaisseur(R)?nb(R.ep):null, nombre:nb(R.nb)||1,
+        return {type:R.type, longueur_cm:nb(R.lg), hauteur_cm:nb(R.h), epaisseur_cm:radAvecEpaisseur(R)?nb(R.ep):null, elements:radAvecElements(R)?nb(R.el):null, nombre:nb(R.nb)||1,
           type_panneau:R.modele||null, raccordement:R.racc, sort:R.sort,
           contenance_L:Math.round(contenanceRad(R,P)*10)/10};
       }),
@@ -3831,7 +3850,7 @@ function promptProjipack(){
     if(!parc[k]) parc[k]={n:0,s:0,em:{}};
     parc[k].n++; if(sp!==null) parc[k].s+=sp;
     P.rads.forEach(function(R){ if(!R.type) return;
-      var lib=R.type+(R.modele?" type "+R.modele:"")+(txt(R.lg)?" "+R.lg+"\u00d7"+(txt(R.h)||"?")+" cm":"")+(radAvecEpaisseur(R)?" \u00e9p. "+(txt(R.ep)||"?")+" cm":"");
+      var lib=R.type+(R.modele?" type "+R.modele:"")+(txt(R.lg)?" "+R.lg+"\u00d7"+(txt(R.h)||"?")+" cm":"")+(radAvecEpaisseur(R)?" \u00e9p. "+(txt(R.ep)||"?")+" cm":"")+(radAvecElements(R)&&txt(R.el)?" "+R.el+" \u00e9l.":"");
       parc[k].em[lib]=(parc[k].em[lib]||0)+(nb(R.nb)||1); });
   });
   for(var k in parc){ if(!parc.hasOwnProperty(k)) continue;
@@ -3977,7 +3996,7 @@ function resumeTexte(){
       });
       P.rads.forEach(function(R){
         L.push("   émetteur : "+(R.type||"?")+(txt(R.lg)?" "+R.lg+"×"+(txt(R.h)||"?")+" cm":"")+(radAvecEpaisseur(R)?" ép. "+(txt(R.ep)||"?")+" cm":"")+
-          " ×"+(nb(R.nb)||1)+(R.racc?" — "+R.racc:"")+(R.sort?" — "+R.sort:"")+
+          (radAvecElements(R)?" — "+(txt(R.el)||"?")+" éléments":"")+((nb(R.nb)||1)>1?" — ×"+nb(R.nb)+" radiateurs":"")+(R.racc?" — "+R.racc:"")+(R.sort?" — "+R.sort:"")+
           " — ~"+fmt(contenanceRad(R),1)+" L");
       });
       if(P.clim && P.clim.traite) L.push("   clim : "+P.clim.traite+(P.clim.mode?" ("+P.clim.mode+")":"")+
@@ -4195,6 +4214,7 @@ function importerFiche(texte){
   if(!f || !f.id || !f.client) return {ok:false, m:"Ce fichier ne contient pas de fiche"};
   fusionner(f, ficheVierge());
   f.id = f.id;
+  migrerElements(f);
   var remplace=false;
   for(var i=0;i<fiches.length;i++){
     if(fiches[i].id===f.id){
@@ -7515,7 +7535,7 @@ function ficheChantierPdf(variante, fn, statut){
         });
         var extS = ext.length ? ext.length+" ext."+(ext.filter(Boolean).length?" ("+ext.filter(Boolean).join(", ").replace(/\s+,/g,",")+")":"") : "";
         var em=(P.emetteurs||[]).map(function(R){
-          var d=[R.type||"", R.type_panneau?"type "+R.type_panneau:"", (R.longueur_cm!==null&&R.hauteur_cm!==null)?F(R.longueur_cm,0)+"×"+F(R.hauteur_cm,0)+(R.epaisseur_cm?"×"+F(R.epaisseur_cm,0):"")+" cm":"", R.nombre>1?"×"+R.nombre:""].filter(Boolean).join(" ");
+          var d=[R.type||"", R.type_panneau?"type "+R.type_panneau:"", (R.longueur_cm!==null&&R.hauteur_cm!==null)?F(R.longueur_cm,0)+"×"+F(R.hauteur_cm,0)+(R.epaisseur_cm?"×"+F(R.epaisseur_cm,0):"")+" cm":"", R.elements?R.elements+" él.":"", R.nombre>1?"×"+R.nombre:""].filter(Boolean).join(" ");
           return d;
         }).join(" ; ");
         if(!em && P.sans_emetteur) em="aucun (pièce froide)";
@@ -7532,10 +7552,10 @@ function ficheChantierPdf(variante, fn, statut){
 
     /* ---- Émetteurs ---- */
     var rads=[];
-    pieces.forEach(function(P){ (P.emetteurs||[]).forEach(function(R){ rads.push([P.nom||"", R.type||"", R.type_panneau||"", (R.longueur_cm!==null&&R.hauteur_cm!==null)?F(R.longueur_cm,0)+" × "+F(R.hauteur_cm,0)+(R.epaisseur_cm?" × "+F(R.epaisseur_cm,0):""):"", String(R.nombre||1), R.raccordement||"", R.sort||"", R.contenance_L?F(R.contenance_L,1):""]); }); });
+    pieces.forEach(function(P){ (P.emetteurs||[]).forEach(function(R){ rads.push([P.nom||"", R.type||"", R.type_panneau||"", (R.longueur_cm!==null&&R.hauteur_cm!==null)?F(R.longueur_cm,0)+" × "+F(R.hauteur_cm,0)+(R.epaisseur_cm?" × "+F(R.epaisseur_cm,0):""):"", R.elements?String(R.elements):"", String(R.nombre||1), R.raccordement||"", R.sort||"", R.contenance_L?F(R.contenance_L,1):""]); }); });
     if(rads.length && aLotHydraulique()){
       section("Émetteurs ("+rads.length+")");
-      tableau(["Pièce","Type","Panneau","Dimensions (cm)","Nb","Raccordement","Sort","Contenance (L)"], rads, [32,30,17,30,8,24,20,0], {aligneDroite:[4,7]});
+      tableau(["Pièce","Type","Panneau","Dimensions (cm)","Élém.","Nb","Raccordement","Sort","Contenance (L)"], rads, [30,28,15,30,11,8,22,18,0], {aligneDroite:[4,5,8]});
       var ve=K.vase_expansion||{};
       kv([["Volume d'eau du circuit", K.volume_eau_circuit_L ? F(K.volume_eau_circuit_L,0)+" L (estimé)" : ""],
           ["Inhibiteur", K.bidons_inhibiteur ? K.bidons_inhibiteur+" bidon"+(K.bidons_inhibiteur>1?"s":"") : ""],

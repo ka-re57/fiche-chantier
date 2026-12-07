@@ -444,6 +444,25 @@ avec `rep()`, le payload et le résumé), la préférence du client et « ce qui
   deux variantes et les écrit ; les pages se relisent avec `pdftoppm`. Rendu vérifié sur STEPHAN (PAC,
   4 pages, 52 Ko) et HUGY (clim + croquis, 3 pages, 126 Ko).
 
+## v4.8 — fonte et alu comptés en éléments (07/12/2026, fiche SENHADJI)
+
+Rémi tapait le nombre d'éléments des radiateurs fonte dans le champ « Nombre », qui voulait dire
+« radiateurs identiques dans la pièce ». Résultat sur SENHADJI : 16 radiateurs de 1 m dans la
+cuisine, 191 radiateurs au total et 3 644 L d'eau estimés (37 bidons d'inhibiteur).
+
+- Champ **« Éléments »** (`R.el`) pour la fonte et l'alu, placé après l'épaisseur ; « Nombre »
+  devient **« Radiateurs identiques »** (1 par défaut), avec une ligne d'aide sous le radiateur.
+- « 80 x 60 x 16 » tapé dans la longueur : sur fonte ou alu, le 3e nombre va dans les éléments.
+- **Reprise des fiches déjà saisies** (`migrerElements`, à l'ouverture et à l'import, donc aussi
+  à la reprise Make) : fonte ou alu avec 5 ou plus en « Nombre » et rien en éléments → le nombre
+  passe en éléments, « Nombre » revient à 1. Un toast le signale. Personne n'a 5 fontes identiques
+  dans une même pièce.
+- Sorties : `elements` dans le JSON envoyé, « N éléments » dans le résumé texte, colonne
+  « Élém. » dans le PDF, « N él. » dans le prompt Projipack. La contenance reste calculée sur la
+  longueur, pas sur les éléments.
+- Vérifié sur la fiche SENHADJI reprise de Make : 13 émetteurs, 225 L d'eau, PDF généré, aucune
+  erreur JS.
+
 ## Le croquis, ce qui a été appris à l'usage
 
 Deux formats de page figés ne tombent jamais juste : le plan finit dans un coin avec du blanc
